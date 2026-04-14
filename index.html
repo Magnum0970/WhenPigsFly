@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>When Pigs Fly</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0d0718;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #e0d0f8;
+    }
+
+    h1 {
+      font-size: 28px;
+      font-weight: 500;
+      color: #f9c96a;
+      letter-spacing: 1px;
+      margin-bottom: 10px;
+    }
+
+    #scorebar {
+      display: flex;
+      gap: 28px;
+      font-size: 14px;
+      color: #a090c8;
+      margin-bottom: 10px;
+      align-items: center;
+    }
+
+    #scorebar span.val {
+      font-weight: 600;
+      color: #e0d0f8;
+    }
+
+    #hint {
+      font-size: 12px;
+      color: #6a5a8a;
+    }
+
+    #wrap {
+      position: relative;
+      width: 100%;
+      max-width: 680px;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 12px;
+      border: 1px solid #2a1a4a;
+      background: #140b24;
+    }
+
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(13, 7, 24, 0.88);
+      border-radius: 12px;
+      gap: 14px;
+    }
+
+    .ovr-title {
+      font-size: 32px;
+      font-weight: 600;
+      color: #f9c96a;
+      letter-spacing: 1px;
+    }
+
+    .ovr-sub {
+      font-size: 15px;
+      color: #c9b8e8;
+      text-align: center;
+      max-width: 280px;
+      line-height: 1.5;
+    }
+
+    .ovr-score {
+      font-size: 20px;
+      color: #9fe1cb;
+      font-weight: 600;
+    }
+
+    .btn {
+      background: transparent;
+      border: 1px solid #c9b8e8;
+      color: #c9b8e8;
+      padding: 10px 32px;
+      border-radius: 8px;
+      font-size: 15px;
+      cursor: pointer;
+      font-family: inherit;
+      margin-top: 4px;
+      transition: background 0.15s;
+    }
+
+    .btn:hover { background: rgba(201,184,232,0.12); }
+    .btn:active { transform: scale(0.97); }
+
+    #footer {
+      margin-top: 12px;
+      font-size: 12px;
+      color: #3a2a5a;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>When Pigs Fly</h1>
+
+  <div id="scorebar">
+    Score: <span class="val" id="sc">0</span>
+    Best: <span class="val" id="hi">0</span>
+    <span id="hint">Space / Tap to flap</span>
+  </div>
+
+  <div id="wrap">
+    <canvas id="gc" width="640" height="340"></canvas>
+    <div id="overlay">
+      <div class="ovr-title">When Pigs Fly</div>
+      <div class="ovr-sub">Flap through the cavern using Space or tap the screen. Mind the stalactites!</div>
+      <button class="btn" id="startBtn">Start Flying</button>
+    </div>
+  </div>
+
+  <div id="footer">Use Space bar or tap to flap &nbsp;·&nbsp; Avoid the spikes</div>
+
+<script>
+const canvas = document.getElementById('gc');
+const ctx = canvas.getContext('2d');
+const W = 640, H = 340;
+const overlay = document.getElementById('overlay');
+const scEl = document.getElementById('sc');
+const hiEl = document.getElementById('hi');
+const startBtn = document.getElementById('startBtn');
+
+let state = 'idle', raf, hi = 0;
+let pig, pillars, score, frame, speed, particleList;
+
+function getSpeed(sc) {
+  if (sc < 20) return 1.5 + sc * 0.015;
+  return Math.min(1.8 + (sc - 20) * 0.065, 5.5);
+}
+
+function getGap(sc) {
+  if (sc < 20) return 200;
+  return Math.max(135, 200 - (sc - 20) * 1.6);
+}
+
+function sr(seed, i) {
+  const x = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function buildSpikes(p) {
+  const { x, w, topH, gap, seed } = p;
+  const botY = topH + gap;
+  p.stalactites = [];
+  for (let i = 0; i < 3; i++) {
+    const t = sr(seed, i);
+    const cx = x + 8 + (i / 2) * (w - 16) + sr(seed, i + 50) * 4 - 2;
+    const len = 28 + t * 32, hw = (9 + t * 9) / 2;
+    p.stalactites.push({ cx, baseY: topH, tipY: topH + len, hw });
+  }
+  p.stalagmites = [];
+  for (let i = 0; i < 3; i++) {
+    const t = sr(seed, i + 20);
+    const cx = x + 8 + (i / 2) * (w - 16) + sr(seed, i + 60) * 4 - 2;
+    const len = 24 + t * 32, hw = (8 + t * 9) / 2;
+    p.stalagmites.push({ cx, baseY: botY, tipY: botY - len, hw });
+  }
+}
+
+function Pig() { return { x: 110, y: H / 2, vy: 0, angle: 0, flapT: 0 }; }
+
+function resetGame() {
+  pig = Pig();
+  pillars = [];
+  score = 0; frame = 0; speed = 1.5; particleList = [];
+  spawnPillar();
+}
+
+function spawnPillar() {
+  const gap = getGap(score);
+  const minTop = 50, maxTop = H - gap - 55;
+  const topH = minTop + Math.random() * (maxTop - minTop);
+  const p = { x: W + 20, topH, gap, w: 50, scored: false, seed: Math.random() * 9999 };
+  buildSpikes(p);
+  pillars.push(p);
+}
+
+function flap() {
+  if (state === 'idle') return;
+  if (state === 'dead') { start(); return; }
+  pig.vy = -3.8;
+  pig.flapT = 10;
+  spawnParticles();
+}
+
+function spawnParticles() {
+  for (let i = 0; i < 6; i++)
+    particleList.push({
+      x: pig.x, y: pig.y,
+      vx: (Math.random() - 0.5) * 3,
+      vy: (Math.random() - 0.5) * 3 - 1,
+      life: 20 + Math.random() * 10, max: 30
+    });
+}
+
+function start() {
+  resetGame();
+  state = 'running';
+  overlay.style.display = 'none';
+  cancelAnimationFrame(raf);
+  loop();
+}
+
+function die() {
+  state = 'dead';
+  if (score > hi) { hi = score; hiEl.textContent = hi; }
+  overlay.style.display = 'flex';
+  overlay.innerHTML = `
+    <div class="ovr-title">When Pigs Fly</div>
+    <div class="ovr-score">Score: ${score}</div>
+    <div class="ovr-sub">${score >= hi && score > 0 ? '🐷 New best — the pig soars!' : 'Keep flapping!'}</div>
+    <button class="btn" id="sb2">Try Again</button>`;
+  document.getElementById('sb2').onclick = start;
+}
+
+function ptSegDistSq(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+  if (len2 === 0) return (px - ax) ** 2 + (py - ay) ** 2;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  return (px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2;
+}
+
+function circleTriangle(cx, cy, r, ax, ay, bx, by, tx, ty) {
+  const r2 = r * r;
+  function cross(ox, oy, ex, ey, px, py) { return (ex - ox) * (py - oy) - (ey - oy) * (px - ox); }
+  const d1 = cross(ax, ay, bx, by, cx, cy);
+  const d2 = cross(bx, by, tx, ty, cx, cy);
+  const d3 = cross(tx, ty, ax, ay, cx, cy);
+  if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))) return true;
+  return ptSegDistSq(cx, cy, ax, ay, bx, by) <= r2 ||
+         ptSegDistSq(cx, cy, bx, by, tx, ty) <= r2 ||
+         ptSegDistSq(cx, cy, tx, ty, ax, ay) <= r2;
+}
+
+function update() {
+  frame++;
+  speed = getSpeed(score);
+  pig.vy += 0.15;
+  pig.y += pig.vy;
+  pig.angle = Math.max(-0.4, Math.min(0.9, pig.vy * 0.09));
+  if (pig.flapT > 0) pig.flapT--;
+  if (pig.y < 18 || pig.y > H - 18) { die(); return; }
+
+  for (let p of pillars) {
+    p.x -= speed;
+    for (const s of p.stalactites) s.cx -= speed;
+    for (const s of p.stalagmites) s.cx -= speed;
+    if (!p.scored && p.x + p.w < pig.x) { p.scored = true; score++; scEl.textContent = score; }
+    const r = 11, px = pig.x, py = pig.y;
+    if (px + r > p.x && px - r < p.x + p.w && (py - r < p.topH || py + r > p.topH + p.gap)) { die(); return; }
+    if (px + r > p.x - 5 && px - r < p.x + p.w + 5) {
+      for (const s of p.stalactites) {
+        if (circleTriangle(px, py, r, s.cx - s.hw, s.baseY, s.cx + s.hw, s.baseY, s.cx, s.tipY)) { die(); return; }
+      }
+      for (const s of p.stalagmites) {
+        if (circleTriangle(px, py, r, s.cx - s.hw, s.baseY, s.cx + s.hw, s.baseY, s.cx, s.tipY)) { die(); return; }
+      }
+    }
+  }
+
+  pillars = pillars.filter(p => p.x > -120);
+  if (!pillars.length || pillars[pillars.length - 1].x < W - 220) spawnPillar();
+  for (const p of particleList) { p.x += p.vx; p.y += p.vy; p.life--; }
+  particleList = particleList.filter(p => p.life > 0);
+}
+
+function drawCavern() {
+  ctx.fillStyle = '#140b24'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#1e1238';
+  for (let i = 0; i < 6; i++) {
+    const bx = ((i * 145 - frame * 0.22) % W + W) % W;
+    ctx.beginPath(); ctx.ellipse(bx, 22, 65, 18, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(bx, H - 22, 65, 18, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = '#0d0718';
+  ctx.fillRect(0, 0, W, 5);
+  ctx.fillRect(0, H - 5, W, 5);
+}
+
+function drawSpikeDown(s, seed) {
+  const { cx, baseY, tipY, hw } = s;
+  const len = tipY - baseY; const n = 2;
+  function lx(t) { let b = -hw * (1 - t * 0.72), bump = 0; for (let k = 0; k < n; k++) { const c = 0.28 + k * 0.28, w = 0.09 + sr(seed, k + 5) * 0.05, a = hw * (0.18 + sr(seed, k + 6) * 0.14); bump -= Math.exp(-((t - c) ** 2) / (2 * w ** 2)) * a; } return b + bump; }
+  function rx(t) { let b = hw * (1 - t * 0.72), bump = 0; for (let k = 0; k < n; k++) { const c = 0.25 + k * 0.30 + sr(seed, k + 10) * 0.05, w = 0.08 + sr(seed, k + 11) * 0.05, a = hw * (0.15 + sr(seed, k + 12) * 0.14); bump += Math.exp(-((t - c) ** 2) / (2 * w ** 2)) * a; } return b + bump; }
+  const st = 24;
+  ctx.beginPath(); ctx.moveTo(cx - hw, baseY);
+  for (let i = 0; i <= st; i++) { const t = i / st; ctx.lineTo(cx + rx(t), baseY + t * len); }
+  ctx.lineTo(cx, tipY);
+  for (let i = st; i >= 0; i--) { const t = i / st; ctx.lineTo(cx + lx(t), baseY + t * len); }
+  ctx.closePath();
+  const g = ctx.createLinearGradient(cx - hw, baseY, cx + hw, baseY);
+  g.addColorStop(0, '#2a2d34'); g.addColorStop(0.4, '#383c44'); g.addColorStop(0.65, '#5a5e68'); g.addColorStop(1, '#2a2d34');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - hw, baseY);
+  for (let i = 0; i <= st; i++) { const t = i / st; ctx.lineTo(cx + lx(t), baseY + t * len); }
+  ctx.lineTo(cx, tipY); ctx.lineTo(cx - hw * 0.1, baseY); ctx.closePath();
+  ctx.fillStyle = 'rgba(0,0,0,0.4)'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - hw * 0.1, baseY);
+  for (let i = 0; i <= st; i++) { const t = i / st; ctx.lineTo(cx + rx(t) * 0.55, baseY + t * len); }
+  ctx.lineTo(cx, tipY); ctx.closePath();
+  ctx.fillStyle = 'rgba(200,210,220,0.35)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(180,190,200,0.2)'; ctx.lineWidth = 0.7;
+  for (let k = 0; k < 3; k++) {
+    const t0 = 0.1 + k * 0.22, t1 = t0 + 0.12, ox = sr(seed, k + 30) * hw * 0.4 - hw * 0.1;
+    ctx.beginPath(); ctx.moveTo(cx + ox, baseY + t0 * len);
+    ctx.quadraticCurveTo(cx + ox + sr(seed, k + 31) * 6 - 3, baseY + (t0 + t1) / 2 * len, cx + ox + sr(seed, k + 32) * 5 - 2, baseY + t1 * len);
+    ctx.stroke();
+  }
+}
+
+function drawSpikeUp(s, seed) {
+  const { cx, baseY, tipY, hw } = s;
+  const len = baseY - tipY; const n = 2;
+  function lx(t) { let b = -hw * (1 - t * 0.72), bump = 0; for (let k = 0; k < n; k++) { const c = 0.28 + k * 0.28, w = 0.09 + sr(seed, k + 5) * 0.05, a = hw * (0.18 + sr(seed, k + 6) * 0.14); bump -= Math.exp(-((t - c) ** 2) / (2 * w ** 2)) * a; } return b + bump; }
+  function rx(t) { let b = hw * (1 - t * 0.72), bump = 0; for (let k = 0; k < n; k++) { const c = 0.25 + k * 0.30 + sr(seed, k + 10) * 0.05, w = 0.08 + sr(seed, k + 11) * 0.05, a = hw * (0.15 + sr(seed, k + 12) * 0.14); bump += Math.exp(-((t - c) ** 2) / (2 * w ** 2)) * a; } return b + bump; }
+  const st = 24;
+  ctx.beginPath(); ctx.moveTo(cx - hw, baseY);
+  for (let i = 0; i <= st; i++) { const t = i / st; ctx.lineTo(cx + rx(t), baseY - t * len); }
+  ctx.lineTo(cx, tipY);
+  for (let i = st; i >= 0; i--) { const t = i / st; ctx.lineTo(cx + lx(t), baseY - t * len); }
+  ctx.closePath();
+  const g = ctx.createLinearGradient(cx - hw, baseY, cx + hw, baseY);
+  g.addColorStop(0, '#4e3c1c'); g.addColorStop(0.4, '#6a5228'); g.addColorStop(0.65, '#8a7040'); g.addColorStop(1, '#4e3c1c');
+  ctx.fillStyle = g; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - hw, baseY);
+  for (let i = 0; i <= st; i++) { const t = i / st; ctx.lineTo(cx + lx(t), baseY - t * len); }
+  ctx.lineTo(cx, tipY); ctx.lineTo(cx - hw * 0.1, baseY); ctx.closePath();
+  ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(cx - hw * 0.1, baseY);
+  for (let i = 0; i <= st; i++) { const t = i / st; ctx.lineTo(cx + rx(t) * 0.55, baseY - t * len); }
+  ctx.lineTo(cx, tipY); ctx.closePath();
+  ctx.fillStyle = 'rgba(220,190,120,0.35)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(200,170,90,0.2)'; ctx.lineWidth = 0.7;
+  for (let k = 0; k < 3; k++) {
+    const t0 = 0.1 + k * 0.22, t1 = t0 + 0.12, ox = sr(seed, k + 30) * hw * 0.4 - hw * 0.1;
+    ctx.beginPath(); ctx.moveTo(cx + ox, baseY - t0 * len);
+    ctx.quadraticCurveTo(cx + ox + sr(seed, k + 31) * 6 - 3, baseY - (t0 + t1) / 2 * len, cx + ox + sr(seed, k + 32) * 5 - 2, baseY - t1 * len);
+    ctx.stroke();
+  }
+}
+
+function drawPillars() {
+  for (const p of pillars) {
+    const { x, w, topH, gap, seed } = p;
+    const botY = topH + gap;
+    const cg = ctx.createLinearGradient(x, 0, x + w, 0);
+    cg.addColorStop(0, '#252030'); cg.addColorStop(0.5, '#342848'); cg.addColorStop(1, '#1e1830');
+    ctx.fillStyle = cg; ctx.fillRect(x, 0, w, topH);
+    const fg = ctx.createLinearGradient(x, 0, x + w, 0);
+    fg.addColorStop(0, '#201c14'); fg.addColorStop(0.5, '#30281a'); fg.addColorStop(1, '#1a1610');
+    ctx.fillStyle = fg; ctx.fillRect(x, botY, w, H - botY);
+    p.stalactites.forEach((s, i) => drawSpikeDown(s, seed * 3.1 + i * 77));
+    p.stalagmites.forEach((s, i) => drawSpikeUp(s, seed * 2.7 + i * 91));
+    ctx.strokeStyle = 'rgba(100,80,160,0.2)'; ctx.lineWidth = 0.5;
+    ctx.strokeRect(x, 0, w, topH); ctx.strokeRect(x, botY, w, H - botY);
+  }
+}
+
+function drawParticles() {
+  for (const p of particleList) {
+    const a = p.life / p.max;
+    ctx.fillStyle = `rgba(255,200,230,${a * 0.7})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 2 * a, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawPig() {
+  const { x, y, angle, flapT } = pig;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
+  const flapping = flapT > 0;
+  const flapAngle = flapping ? -0.7 : 0.1;
+  const flapScaleY = flapping ? 1.4 : 1.0;
+
+  // Left ear
+  ctx.save(); ctx.translate(-8, -4); ctx.rotate(-flapAngle); ctx.scale(1, flapScaleY);
+  ctx.fillStyle = '#f9a8cc'; ctx.beginPath(); ctx.ellipse(0, 0, 9, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f470aa'; ctx.beginPath(); ctx.ellipse(0, 0, 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // Right ear
+  ctx.save(); ctx.translate(8, -4); ctx.rotate(flapAngle); ctx.scale(1, flapScaleY);
+  ctx.fillStyle = '#f9a8cc'; ctx.beginPath(); ctx.ellipse(0, 0, 9, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#f470aa'; ctx.beginPath(); ctx.ellipse(0, 0, 5, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+
+  // Body
+  ctx.fillStyle = '#ffc0d8'; ctx.beginPath(); ctx.ellipse(0, 0, 16, 12, 0, 0, Math.PI * 2); ctx.fill();
+  // Snout
+  ctx.fillStyle = '#ffaacc'; ctx.beginPath(); ctx.ellipse(0, 4, 9, 6, 0, 0, Math.PI); ctx.fill();
+  ctx.fillStyle = '#ff90b8'; ctx.beginPath(); ctx.ellipse(0, 4, 7, 5, 0, 0, Math.PI); ctx.fill();
+  // Nostrils
+  ctx.fillStyle = '#3d0020';
+  ctx.beginPath(); ctx.arc(-2.5, 5, 1.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(2.5, 5, 1.5, 0, Math.PI * 2); ctx.fill();
+  // Eyes
+  ctx.fillStyle = '#fff0f6';
+  ctx.beginPath(); ctx.arc(-6, -1, 3.5, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(6, -1, 3.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#2a0050';
+  ctx.beginPath(); ctx.arc(-6, -1, 2, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(6, -1, 2, 0, Math.PI * 2); ctx.fill();
+  // Eye shine
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(-5.2, -1.8, 0.8, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(6.8, -1.8, 0.8, 0, Math.PI * 2); ctx.fill();
+  // Tail
+  ctx.fillStyle = '#ffc0d8'; ctx.beginPath(); ctx.ellipse(19, 3, 7, 5, 0.3, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawHud() {
+  ctx.save();
+  ctx.fillStyle = 'rgba(249,201,106,0.85)';
+  ctx.font = '500 13px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('When Pigs Fly', 12, 24);
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.font = '600 24px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(score, W / 2, 36);
+  if (score < 20) {
+    ctx.font = '12px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(200,180,255,0.5)';
+    ctx.fillText('easy mode', W / 2, 54);
+  }
+  ctx.restore();
+}
+
+function loop() {
+  if (state !== 'running') return;
+  update();
+  drawCavern();
+  drawPillars();
+  drawParticles();
+  drawPig();
+  drawHud();
+  raf = requestAnimationFrame(loop);
+}
+
+startBtn.onclick = start;
+document.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); flap(); } });
+canvas.addEventListener('click', flap);
+canvas.addEventListener('touchstart', e => { e.preventDefault(); flap(); }, { passive: false });
+</script>
+</body>
+</html>
